@@ -306,6 +306,99 @@ export const steps = [
           },
         ],
       },
+      {
+        id: 'passo-7-exemplos',
+        title: 'Exemplos de migration (sem relação, 1:1, 1:N, N:N)',
+        blocks: [
+          {
+            type: 'p',
+            text: 'Toda migration exporta duas funções: `up()` aplica a mudança e `down()` desfaz. O `down` tem que ser o **espelho** do `up` — se o `up` cria a tabela, o `down` derruba; se o `up` adiciona coluna, o `down` remove. É isso que faz o `migrate:down` funcionar.',
+          },
+
+          { type: 'h', text: '1. Tabela sem relação' },
+          {
+            type: 'p',
+            text: 'O caso mais simples: `id` autoincremento como chave primária e `timestamps(true, true)`, que cria `created_at` e `updated_at` já com `defaultTo(now())`.',
+          },
+          {
+            type: 'code',
+            lang: 'ts',
+            code: "// create_products_table\nimport type { Knex } from 'knex';\n\nexport async function up(knex: Knex): Promise<void> {\n  await knex.schema.createTable('products', (table) => {\n    table.increments('id').primary();\n    table.string('name').notNullable();\n    table.timestamps(true, true);\n  });\n}\n\nexport async function down(knex: Knex): Promise<void> {\n  await knex.schema.dropTableIfExists('products');\n}",
+          },
+          {
+            type: 'list',
+            items: [
+              '`table.increments(\'id\')` → `serial` no Postgres (inteiro autoincremento). Já vem como PK, o `.primary()` é redundante mas explícito.',
+              '`table.timestamps(true, true)` → primeiro `true` usa `timestamptz`, segundo `true` preenche o default com o horário atual.',
+              '`dropTableIfExists` em vez de `dropTable`: o `down` não quebra se a tabela já não existir.',
+            ],
+          },
+
+          { type: 'h', text: '2. Relação 1:N (um para muitos)' },
+          {
+            type: 'p',
+            text: 'A chave estrangeira mora sempre no lado **N**. Um usuário tem muitos produtos, então `user_id` fica em `products`. Aqui a coluna é adicionada numa tabela que já existe, com `alterTable`:',
+          },
+          {
+            type: 'code',
+            lang: 'ts',
+            code: "// add_user_id_to_products_table\nimport type { Knex } from 'knex';\n\nexport async function up(knex: Knex): Promise<void> {\n  await knex.schema.alterTable('products', (table) => {\n    table\n      .integer('user_id')\n      .unsigned()\n      .references('id')\n      .inTable('users')\n      .onUpdate('CASCADE')\n      .onDelete('CASCADE')\n      .index();\n  });\n}\n\nexport async function down(knex: Knex): Promise<void> {\n  await knex.schema.alterTable('products', (table) => {\n    table.dropColumn('user_id');\n  });\n}",
+          },
+          {
+            type: 'list',
+            items: [
+              '`.unsigned()` casa com o tipo gerado por `increments()` — sem isso o Postgres reclama de tipos incompatíveis na FK.',
+              '`.references(\'id\').inTable(\'users\')` cria a foreign key. A tabela `users` **precisa** já existir: a migration dela tem que ter timestamp anterior no nome do arquivo.',
+              '`onDelete(\'CASCADE\')` apaga os produtos junto com o usuário; `onUpdate(\'CASCADE\')` propaga a troca de `id`. Se preferir manter o registro órfão, use `SET NULL` (e não coloque `notNullable`).',
+              '`.index()` na FK: o Postgres indexa a PK automaticamente, mas **não** o lado da FK — e é por esse lado que quase todo `JOIN`/filtro passa.',
+              'Sem `notNullable()` a relação é opcional (produto pode não ter dono). Adicionar coluna `notNullable` numa tabela com dados exige um `defaultTo`, senão a migration falha.',
+            ],
+          },
+
+          { type: 'h', text: '3. Relação 1:1 (um para um)' },
+          {
+            type: 'p',
+            text: 'É um 1:N com uma restrição a mais: `.unique()` na FK. Isso impede que dois carrinhos apontem para o mesmo produto — o "muitos" vira "um".',
+          },
+          {
+            type: 'code',
+            lang: 'ts',
+            code: "// create_carts_table\nimport type { Knex } from 'knex';\n\nexport async function up(knex: Knex): Promise<void> {\n  await knex.schema.createTable('carts', (table) => {\n    table.increments('id').primary();\n    table.string('name').notNullable();\n    table\n      .integer('product_id')\n      .unsigned()\n      .notNullable()\n      .unique()\n      .references('id')\n      .inTable('products')\n      .onUpdate('CASCADE')\n      .onDelete('CASCADE');\n    table.timestamps(true, true);\n  });\n}\n\nexport async function down(knex: Knex): Promise<void> {\n  await knex.schema.dropTableIfExists('carts');\n}",
+          },
+          {
+            type: 'note',
+            text: 'Tire o `.unique()` e essa mesma migration vira um 1:N. É literalmente a única diferença entre os dois casos.',
+          },
+          {
+            type: 'p',
+            text: 'O `.unique()` já cria um índice, então não precisa de `.index()` junto. E como aqui a tabela é criada do zero, a FK vai declarada dentro do `createTable` — não precisa de um `alterTable` separado.',
+          },
+
+          { type: 'h', text: '4. Relação N:N (muitos para muitos)' },
+          {
+            type: 'p',
+            text: 'N:N não existe direto no banco: você cria uma **tabela de junção** (pivot) com as duas FKs. Um produto tem várias categorias e uma categoria tem vários produtos:',
+          },
+          {
+            type: 'code',
+            lang: 'ts',
+            code: "// create_product_categories_table\nimport type { Knex } from 'knex';\n\nexport async function up(knex: Knex): Promise<void> {\n  await knex.schema.createTable('product_categories', (table) => {\n    table\n      .integer('product_id')\n      .unsigned()\n      .notNullable()\n      .references('id')\n      .inTable('products')\n      .onDelete('CASCADE');\n\n    table\n      .integer('category_id')\n      .unsigned()\n      .notNullable()\n      .references('id')\n      .inTable('categories')\n      .onDelete('CASCADE');\n\n    table.primary(['product_id', 'category_id']);  // PK composta: sem id próprio\n    table.index('category_id');\n  });\n}\n\nexport async function down(knex: Knex): Promise<void> {\n  await knex.schema.dropTableIfExists('product_categories');\n}",
+          },
+          {
+            type: 'list',
+            items: [
+              '**PK composta** em vez de `increments(\'id\')`: o par já identifica a linha e a PK garante que o mesmo produto não seja ligado duas vezes à mesma categoria.',
+              '**Ordem importa:** `table.primary([\'product_id\', \'category_id\'])` cria um índice que serve para buscas por `product_id` (e pelo par). Buscas só por `category_id` **não** aproveitam esse índice — por isso o `table.index(\'category_id\')` extra.',
+              '`onDelete(\'CASCADE\')` nos dois lados: apagou o produto ou a categoria, o vínculo some junto. É o comportamento esperado numa pivot pura.',
+              'Sem `timestamps` aqui porque a tabela só guarda o vínculo. Se a relação tiver dados próprios (quantidade, preço, data de entrada), aí sim vale um `id` próprio e colunas extras.',
+            ],
+          },
+          {
+            type: 'note',
+            text: 'A ordem de execução é a ordem alfabética do timestamp no nome do arquivo. Crie primeiro as tabelas referenciadas (`users`, `products`, `categories`) e só depois as que apontam para elas — senão o `migrate:latest` quebra com `relation "users" does not exist`.',
+          },
+        ],
+      },
     ],
   },
 
@@ -367,6 +460,110 @@ export const steps = [
             type: 'code',
             lang: 'ts',
             code: "async findAll(filters: ProductFilters = {}): Promise<Product[]> {\n    const rows = await this.knex<ProductRow>('products')\n        .where(ProductFactory.toDatabaseFilters(filters))\n        .select('*');\n    return ProductFactory.toDomainList(rows);\n}",
+          },
+        ],
+      },
+      {
+        id: 'passo-8-joins',
+        title: 'Joins: ler dados relacionados',
+        blocks: [
+          {
+            type: 'p',
+            text: 'Quando a tabela tem foreign key (Passo 07), o repository quase sempre precisa devolver colunas das duas tabelas. Em vez de repetir o `join` em cada método, o padrão é isolar isso num **`baseQuery()` privado** e derivar todos os `find*` dele.',
+          },
+
+          { type: 'h', text: 'O padrão baseQuery()' },
+          {
+            type: 'code',
+            lang: 'ts',
+            code: "private baseQuery(): Knex.QueryBuilder<CartWithProductRow, CartWithProductRow[]> {\n    return this.knex<CartWithProductRow>('carts')\n        .innerJoin('products', 'carts.product_id', 'products.id')\n        .select(CartFactory.selectColumns);\n}\n\nasync findOne(id: number): Promise<Cart> {\n    const [row] = await this.baseQuery().where('carts.id', id).limit(1);\n    return CartFactory.toDomain(row);\n}",
+          },
+          {
+            type: 'list',
+            items: [
+              '**`private`:** o join é detalhe interno do repository. Ninguém de fora monta query — use case e controller só chamam `findOne`/`findAll`.',
+              '**`Knex.QueryBuilder<Row, Row[]>`:** o tipo de retorno de uma query ainda **não executada**. O primeiro parâmetro é a linha, o segundo o resultado final. É isso que permite continuar encadeando (`.where()`, `.limit()`) depois do `baseQuery()`.',
+              '**Nada de `await` dentro do `baseQuery()`:** a query só dispara quando alguém dá `await` no builder. Por isso cada chamada devolve um builder novo, pronto pra receber filtros diferentes.',
+              '**`CartWithProductRow`** é o tipo da linha *depois* do join — tem as colunas de `carts` mais as de `products` que você trouxe.',
+            ],
+          },
+          {
+            type: 'note',
+            text: 'Repare no `.where(\'carts.id\', id)` em vez de `.where({ id })`. Com join, as duas tabelas têm coluna `id` — o objeto gera `WHERE id = ?` e o Postgres responde `column reference "id" is ambiguous`. **Depois de um join, qualifique sempre: `tabela.coluna`.**',
+          },
+
+          { type: 'h', text: 'selectColumns na factory' },
+          {
+            type: 'p',
+            text: 'A lista de colunas do `select` mora na factory, junto do resto do mapeamento banco ↔ domínio. Colunas com nome repetido nas duas tabelas precisam de **alias**, senão uma sobrescreve a outra no objeto de resultado:',
+          },
+          {
+            type: 'code',
+            lang: 'ts',
+            code: "static readonly selectColumns = [\n    'carts.id',\n    'carts.name',\n    'carts.product_id',\n    'carts.created_at',\n    'carts.updated_at',\n    'products.name as product_name', // alias: senão colide com carts.name\n];",
+          },
+          {
+            type: 'p',
+            text: 'Nunca use `select(\'*\')` com join: além da colisão de nomes, você traz colunas que ninguém pediu. Listar explicitamente também documenta o contrato da consulta.',
+          },
+
+          { type: 'h', text: 'innerJoin — relação obrigatória' },
+          {
+            type: 'p',
+            text: 'O `innerJoin` só devolve linhas que têm par dos **dois** lados. É o certo quando a FK é `notNullable` (todo carrinho tem produto, como no exemplo acima). Se a FK for opcional, o inner join **some silenciosamente** com os registros sem par — bug clássico de "sumiu produto da listagem".',
+          },
+
+          { type: 'h', text: 'leftJoin — relação opcional' },
+          {
+            type: 'p',
+            text: 'Mantém todas as linhas da tabela da esquerda; quando não há par à direita, as colunas da direita vêm `null`. É o caso do `user_id` opcional em `products` (Passo 07):',
+          },
+          {
+            type: 'code',
+            lang: 'ts',
+            code: "private baseQuery(): Knex.QueryBuilder<ProductWithUserRow, ProductWithUserRow[]> {\n    return this.knex<ProductWithUserRow>('products')\n        .leftJoin('users', 'products.user_id', 'users.id')\n        .select(ProductFactory.selectColumns);\n}",
+          },
+          {
+            type: 'list',
+            items: [
+              'Produto sem dono continua aparecendo, com `user_name: null`.',
+              'O tipo da linha tem que refletir isso: `user_name: string | null`. A factory decide o que fazer com o nulo ao montar o domínio.',
+              'A regra prática: **FK `notNullable` → `innerJoin`; FK que aceita nulo → `leftJoin`.**',
+            ],
+          },
+
+          { type: 'h', text: 'Dois joins — atravessando a pivot (N:N)' },
+          {
+            type: 'p',
+            text: 'Numa tabela de junção (`product_categories`), o `baseQuery()` parte da pivot e junta as duas pontas. Os joins se encadeiam na ordem em que você escreve:',
+          },
+          {
+            type: 'code',
+            lang: 'ts',
+            code: "private baseQuery(): Knex.QueryBuilder<ProductCategoryWithRelationsRow, ProductCategoryWithRelationsRow[]> {\n    return this.knex<ProductCategoryWithRelationsRow>('product_categories')\n        .innerJoin('products', 'product_categories.product_id', 'products.id')\n        .innerJoin('categories', 'product_categories.category_id', 'categories.id')\n        .select(ProductCategoryFactory.selectColumns);\n}",
+          },
+          {
+            type: 'p',
+            text: 'Aqui os dois `innerJoin` fazem sentido porque as FKs da pivot são `notNullable` — uma linha na pivot sem produto ou sem categoria não existe. E é essa consulta que justifica o `table.index(\'category_id\')` da migration: sem ele, filtrar por categoria varre a pivot inteira.',
+          },
+
+          { type: 'h', text: 'findAll com filtros sobre o join' },
+          {
+            type: 'p',
+            text: 'Mesma ideia do `findAll` sem join, só que o objeto de filtros precisa vir com as chaves **qualificadas**:',
+          },
+          {
+            type: 'code',
+            lang: 'ts',
+            code: "async findAll(filters: CartFilters = {}): Promise<Cart[]> {\n    const rows = await this.baseQuery()\n        .where(CartFactory.toDatabaseFilters(filters));\n    return CartFactory.toDomainList(rows);\n}\n\n// na factory — as chaves saem qualificadas por causa do join:\nstatic toDatabaseFilters(filters: CartFilters) {\n    const where: Record<string, unknown> = {};\n    if (filters.name) where['carts.name'] = filters.name;\n    if (filters.productId) where['carts.product_id'] = filters.productId;\n    return where;\n}",
+          },
+          {
+            type: 'p',
+            text: 'Filtros vazios (`{}`) viram "sem filtro" e o `baseQuery()` retorna tudo. Como o builder é encadeável, dá pra somar ordenação e paginação em cima: `.orderBy(\'carts.created_at\', \'desc\').limit(20)`.',
+          },
+          {
+            type: 'note',
+            text: 'Um join **N:N não é 1 linha por produto** — um produto em 3 categorias volta 3 vezes. Se o retorno esperado é um produto com uma lista de categorias, agrupe na factory (`toDomainList`) ou use agregação no banco (`json_agg`). Só o join não resolve isso.',
           },
         ],
       },
